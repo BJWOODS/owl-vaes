@@ -18,7 +18,7 @@ from ..schedulers import get_scheduler_cls
 from ..utils import Timer, freeze, unfreeze
 from ..utils.logging import LogHelper, to_wandb_video_sidebyside
 from .base import BaseTrainer
-from ..losses.basic import latent_reg_loss
+from ..losses.basic import latent_reg_loss, vr_mse_loss
 from ..losses.dwt import dwt_loss_fn_3d
 
 class VideoRecTrainer(BaseTrainer):
@@ -86,6 +86,7 @@ class VideoRecTrainer(BaseTrainer):
         dwt_weight = self.train_cfg.loss_weights.get('dwt', 0.0)
         l1_weight = self.train_cfg.loss_weights.get('l1', 0.0)
         l2_weight = self.train_cfg.loss_weights.get('l2', 0.0)
+        vr_mse_weight = self.train_cfg.loss_weights.get('vr_mse', 0.0)
 
         # Prepare model, lpips, ema
         self.model = self.model.cuda().train()
@@ -170,6 +171,11 @@ class VideoRecTrainer(BaseTrainer):
                         l2_loss = F.mse_loss(batch_rec, batch) / accum_steps
                         total_loss += l2_loss * l2_weight
                         metrics.log('l2_loss', l2_loss)
+
+                    if vr_mse_weight > 0.0:
+                        vr_mse = vr_mse_loss(batch_rec, batch) / accum_steps
+                        total_loss += vr_mse * vr_mse_weight
+                        metrics.log('vr_mse_loss', vr_mse)
 
                     if dwt_weight > 0.0:
                         dwt_loss = dwt_loss_fn_3d(batch_rec, batch) / accum_steps

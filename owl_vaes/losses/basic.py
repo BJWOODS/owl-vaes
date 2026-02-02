@@ -1,4 +1,5 @@
 import torch
+import torch.nn.functional as F
 from torch import Tensor
 
 import einops
@@ -23,3 +24,26 @@ def latent_reg_loss(z: Tensor, logvar: Tensor = None, target_var: float = 0.1) -
     kl = einops.reduce(kl, "b ... -> b", reduction="sum").mean()
 
     return kl
+
+
+def vr_mse_loss(pred: Tensor, target: Tensor) -> Tensor:
+    """
+    VR MSE loss that averages left/right eye reconstruction error.
+
+    Accepts tensors shaped [B,C,H,W] or [B,T,C,H,W] with C=6 where
+    channels [0:3] are left RGB and [3:6] are right RGB.
+    """
+    if pred.ndim == 5:
+        # [B,T,C,H,W]
+        pred_left, pred_right = pred[:, :, :3], pred[:, :, 3:6]
+        target_left, target_right = target[:, :, :3], target[:, :, 3:6]
+    elif pred.ndim == 4:
+        # [B,C,H,W]
+        pred_left, pred_right = pred[:, :3], pred[:, 3:6]
+        target_left, target_right = target[:, :3], target[:, 3:6]
+    else:
+        raise ValueError(f"Expected pred/target with 4 or 5 dims, got {pred.ndim}")
+
+    mse_left = F.mse_loss(pred_left, target_left)
+    mse_right = F.mse_loss(pred_right, target_right)
+    return 0.5 * (mse_left + mse_right)
