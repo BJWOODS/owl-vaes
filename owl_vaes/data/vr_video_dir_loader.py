@@ -38,7 +38,7 @@ class RandomVRRGBFromDirs:
 
     @staticmethod
     def _find_instances(specs):
-        """Return sorted list of directories to treat as VR instances."""
+        """Return sorted list of instance Paths (mp4 files or directories)."""
         specs = [specs] if isinstance(specs, (str, Path)) else list(specs)
         out = []
         for s in specs:
@@ -49,17 +49,22 @@ class RandomVRRGBFromDirs:
                 # if it contains mp4s
                 mp4s = list(p.glob("*.mp4"))
                 if mp4s:
-                    out.append(p)
+                    # treat each mp4 as a separate instance
+                    out.extend(mp4s)
                 else:
                     for d in sorted(p.iterdir()):
                         if d.is_dir():
                             if any(d.glob("**/*.mp4")):
                                 out.append(d)
+            elif p.exists() and p.is_file() and p.suffix.lower() == ".mp4":
+                out.append(p)
             else:
                 # treat as glob pattern matching directories that contain mp4s
                 for g in glob.glob(s, recursive=True):
                     gp = Path(g)
-                    if gp.is_dir() and any(gp.glob("**/*.mp4")):
+                    if gp.is_file() and gp.suffix.lower() == ".mp4":
+                        out.append(gp)
+                    elif gp.is_dir() and any(gp.glob("**/*.mp4")):
                         out.append(gp)
         # unique sorted
         return [Path(x) for x in sorted({str(x) for x in out})]
@@ -107,7 +112,10 @@ class RandomVRRGBFromDirs:
           - 'single_path'
           - 'dur', 'fps', 'eps' (floats)
         """
-        mp4s = sorted([p for p in path.glob("**/*.mp4") if p.is_file()])
+        if path.is_file() and path.suffix.lower() == ".mp4":
+            mp4s = [path]
+        else:
+            mp4s = sorted([p for p in path.glob("**/*.mp4") if p.is_file()])
         if len(mp4s) == 1:
             single = mp4s[0]
             with av.open(str(single)) as c:
@@ -225,16 +233,23 @@ class RandomVRDataset(IterableDataset):
         info = get_worker_info()
         wid = info.id if info else 0
         wseed = (torch.initial_seed() + self.seed + wid + self.rank * 10000) % (2 ** 32)
-        rng = RandomVRRGBFromDirs(self.source, seed=int(wseed), target_size=self.target_size, window_length=self.window_length, suppress_warnings=self.suppress_warnings)
+        rng = RandomVRRGBFromDirs(
+            self.source,
+            seed=int(wseed),
+            target_size=self.target_size,
+            window_length=self.window_length,
+            suppress_warnings=self.suppress_warnings,
+        )
         for vr in rng:
             # vr: H,W,6 uint8
             if self.window_length == 1:
                 # [H,W,6] -> [6,H,W]
-                t = torch.from_numpy(vr).permute(2, 0, 1).contiguous().clone().bfloat16() / 127.5 - 1.0
-                yield t
+                yield torch.from_numpy(vr).permute(2, 0, 1).contiguous().clone().bfloat16() / 127.5 - 1.0
             else:
                 # [T,H,W,6] -> [T,6,H,W]
                 yield torch.from_numpy(vr).permute(0, 3, 1, 2).contiguous().clone().bfloat16() / 127.5 - 1.0
+
+
 
 
 def get_loader(batch_size, rank=0, world_size=1, **data_kwargs):
@@ -260,10 +275,11 @@ if __name__ == "__main__":
     import time
     from PIL import Image
 
-    print("Testing VR loader on ./data (expects instance subdirectories with mp4s)")
+    default_source = Path(__file__).parent
+    print(f"Testing VR loader on {default_source} (expects mp4 files or instance subdirectories)")
     loader = get_loader(
         1,
-        source="./data",
+        source=str(default_source),
         target_size=(360, 640),
         window_length=8,
     )
@@ -293,6 +309,7 @@ if __name__ == "__main__":
         v = v.permute(0, 2, 3, 1).cpu().numpy()  # [T,H,W,6]
         frames_l = [Image.fromarray(f[:, :, :3]) for f in v]
         frames_r = [Image.fromarray(f[:, :, 3:6]) for f in v]
+
         frames_l[0].save("test_left.gif", save_all=True, append_images=frames_l[1:], duration=33, loop=0)
         frames_r[0].save("test_right.gif", save_all=True, append_images=frames_r[1:], duration=33, loop=0)
         print("Saved test_left.gif and test_right.gif")
